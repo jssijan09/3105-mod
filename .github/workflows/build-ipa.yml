@@ -39,12 +39,21 @@ jobs:
           ! grep -n 'CFBundleURLTypes' src/ThreeOneOSFive/Info.plist
           grep -n "$BACKEND_URL" src/ThreeOneOSFive/helpers/PackageRepositoryModels.swift
 
+      - name: Detect scheme
+        id: scheme
+        run: |
+          cd src
+          scheme_list=$(xcodebuild -list -json | tr -d "\n")
+          default=$(echo "$scheme_list" | ruby -e "require 'json'; puts JSON.parse(STDIN.gets)['project']['targets'][0]")
+          echo "scheme=$default" >> $GITHUB_OUTPUT
+          echo "Using scheme: $default"
+
       - name: Build unsigned app
         run: |
           cd src
           xcodebuild \
             -project ThreeOneOSFive.xcodeproj \
-            -target ThreeOneOSFive \
+            -scheme ${{ steps.scheme.outputs.scheme }} \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath ../build \

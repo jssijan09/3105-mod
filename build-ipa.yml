@@ -1,0 +1,88 @@
+name: build-ipa
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          ls -1 /Applications | grep -i '^Xcode' || true
+          newest=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$newest" ]; then sudo xcode-select -s "$newest"; fi
+          xcodebuild -version
+
+      - name: Clone upstream 3105
+        run: git clone --depth 1 https://github.com/YangJiiii/3105.git src
+
+      - name: Apply patches-only modifications
+        env:
+          BACKEND_URL: https://3105-api.up.railway.app/sources.json
+        run: python3 patch_source.py src "$BACKEND_URL"
+
+      - name: Prove the modifications hold
+        run: |
+          grep -n 'section == .installed' src/ThreeOneOSFive/helpers/AppTabNavigationState.swift
+          ! grep -n 'patch.add' src/ThreeOneOSFive/views/PatchProjectsView.swift
+          ! grep -n 'presentImport' src/ThreeOneOSFive/App.swift
+          ! grep -n 'CFBundleURLTypes' src/ThreeOneOSFive/Info.plist
+          grep -n "$BACKEND_URL" src/ThreeOneOSFive/helpers/PackageRepositoryModels.swift
+
+      - name: Build unsigned app
+        run: |
+          cd src
+          xcodebuild \
+            -project ThreeOneOSFive.xcodeproj \
+            -target ThreeOneOSFive \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath ../build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_ENTITLEMENTS="" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            build
+
+      - name: Pack unsigned IPA
+        run: |
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          echo "app bundle: $APP"
+          test -n "$APP"
+          mkdir -p out/Payload
+          cp -R "$APP" out/Payload/3105.app
+          cd out
+          zip -qry 3105-mod.ipa Payload
+          shasum -a 256 3105-mod.ipa | tee 3105-mod.ipa.sha256
+          ls -l 3105-mod.ipa
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 3105-mod-ipa
+          path: out/3105-mod.ipa
+          retention-days: 30
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: 3105 mod build ${{ github.run_number }}
+          body: |
+            Patches-only build. Import and package creation are removed; the patch
+            catalog is served by the operator backend.
+          files: |
+            out/3105-mod.ipa
+            out/3105-mod.ipa.sha256
